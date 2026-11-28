@@ -7,6 +7,16 @@ Dự án gồm hai pipeline: lấy dữ liệu thời tiết TP.HCM từ Open-Me
 ![Airflow Version](https://img.shields.io/badge/Airflow-3.3.2-blue)
 ![Python Version](https://img.shields.io/badge/Python-3.14.4-blue)
 
+## 📑 Mục lục
+
+- [Tính năng nổi bật](#features)
+- [Tech Stack & phiên bản](#tech-stack)
+- [Cấu trúc dự án](#project-structure)
+- [Luồng hoạt động](#workflow)
+- [Cài đặt & sử dụng](#getting-started)
+- [Tùy chỉnh và vận hành](#operations)
+
+<a id="features"></a>
 ## 🌟 Tính năng nổi bật
 
 - **Thu thập thời tiết:** Lấy nhiệt độ, độ ẩm và tốc độ gió tại TP.HCM; nạp tăng dần theo trường `time`.
@@ -16,6 +26,7 @@ Dự án gồm hai pipeline: lấy dữ liệu thời tiết TP.HCM từ Open-Me
 - **Điều phối bằng Airflow:** Quản lý lịch chạy, retry, log và trạng thái task qua giao diện web.
 - **Triển khai với Docker Compose:** Cấu hình giới hạn tài nguyên phù hợp để chạy thử trên máy cá nhân.
 
+<a id="tech-stack"></a>
 ## 🛠 Tech Stack & phiên bản
 
 | Thành phần | Công nghệ sử dụng |
@@ -35,6 +46,7 @@ Dự án gồm hai pipeline: lấy dữ liệu thời tiết TP.HCM từ Open-Me
 - Mỗi DAG bắt đầu bằng một `init_context` trả về dictionary chứa ngày xử lý và thông tin thực thi, truyền cho các tác vụ tiếp theo qua XCom.
 - Thống nhất `catchup=False` và `max_active_runs=1`: Airflow không tự động chạy bù các kỳ trong quá khứ và chỉ cho phép một DAG run hoạt động tại một thời điểm cho mỗi DAG.
 
+<a id="project-structure"></a>
 ## 📁 Cấu trúc dự án
 
 ```text
@@ -64,6 +76,7 @@ airflow-docker-pipeline/
 └── README.MD
 ```
 
+<a id="workflow"></a>
 ## 🔄 Luồng hoạt động
 
 ```mermaid
@@ -102,6 +115,7 @@ Cấu hình hiện tại dùng `incremental`, `catchup=False`. Mã nguồn cũng
 
 Ngày partition và timestamp trong tên file đều theo **UTC**. Pipeline kỳ vọng 24 snapshot/ngày: không có file thì báo lỗi; có ít hơn 24 file thì ghi cảnh báo và vẫn nạp các file tìm được. Tên file phải kết thúc bằng `snapshot-YYYYMMDDTHHMMSSZ.csv`.
 
+<a id="getting-started"></a>
 ## 🚀 Cài đặt & sử dụng
 
 ### 1. Yêu cầu
@@ -158,6 +172,7 @@ docker compose up
 
 Truy cập **http://localhost:8080** và đăng nhập bằng tài khoản đã đặt trong `.env`. 
 
+<a id="operations"></a>
 ## ⚙️ Tùy chỉnh và vận hành
 
 ### Chạy và dừng stack
