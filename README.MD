@@ -1,182 +1,204 @@
-# Data project
+# 🚀 Airflow Data Pipeline — Weather & Crypto
 
-Project này chạy Apache Airflow và PostgreSQL bằng Docker Compose. Airflow lấy dữ
-liệu thời tiết TP.HCM từ Open-Meteo mỗi ngày và ghi vào `dwh.raw.weather_hcmc`.
+**Hệ thống điều phối và nạp dữ liệu thời tiết, giá tiền điện tử vào PostgreSQL bằng Apache Airflow và Docker Compose.**
 
-## Cấu hình WSL2 cho máy 8 GB RAM
+Dự án gồm hai pipeline: lấy dữ liệu thời tiết TP.HCM từ Open-Meteo API và đọc các snapshot giá coin đã có trên Amazon S3. Dữ liệu được xử lý bằng Pandas, bổ sung metadata và lưu vào lớp `raw` của Data Warehouse để phục vụ truy vấn, phân tích sau này.
 
-Trên Windows, tạo file `%UserProfile%\.wslconfig` (ví dụ
-`C:\Users\<tên-user>\.wslconfig`) với nội dung:
+![Airflow Version](https://img.shields.io/badge/Airflow-3.3.2-blue)
+![Python Version](https://img.shields.io/badge/Python-3.14.4-blue)
 
-```ini
-[wsl2]
-memory=5GB
-swap=2GB
+## 🌟 Tính năng nổi bật
+
+- **Thu thập thời tiết:** Lấy nhiệt độ, độ ẩm và tốc độ gió tại TP.HCM; nạp tăng dần theo trường `time`.
+- **Nạp S3 theo ngày:** Đọc snapshot CSV trong partition `collected_date=YYYY-MM-DD` và ghi vào `raw.coin_prices`.
+- **Chạy lại partition:** Xóa dữ liệu coin của ngày được chọn rồi nạp lại trong cùng một transaction, đồng thời cập nhật log từng file.
+- **Theo dõi nguồn dữ liệu:** Bổ sung `snapshot_ts`, `source_file`, `collected_date`, `execution_time`; lưu số dòng từng file vào `raw.s3_file_log`.
+- **Điều phối bằng Airflow:** Quản lý lịch chạy, retry, log và trạng thái task qua giao diện web.
+- **Triển khai với Docker Compose:** Cấu hình giới hạn tài nguyên phù hợp để chạy thử trên máy cá nhân.
+
+## 🛠 Tech Stack & phiên bản
+
+| Thành phần | Công nghệ sử dụng |
+| :--- | :--- |
+| Điều phối | Apache Airflow 3.3.2 |
+| Ngôn ngữ | Python |
+| Executor | `LocalExecutor` |
+| Cơ sở dữ liệu | PostgreSQL, image `postgres:16` |
+| Xử lý dữ liệu | Pandas, SQLAlchemy, `psycopg2-binary` |
+| Kết nối API | Requests |
+| Kết nối Amazon S3 | `S3Hook` từ Amazon provider của Airflow |
+| Đóng gói | Docker, Docker Compose |
+
+**Các quy ước chính:**
+- DAG tập trung vào điều phối: Logic lấy dữ liệu, xử lý và ghi vào DWH được đặt trong `scripts/services/`; các tiện ích dùng chung nằm trong `scripts/utils/`.
+- Import các module xử lý nặng bên trong hàm `@tack`: hạn chế tải thư viện khi Airflow phân tích file DAG.
+- Mỗi DAG bắt đầu bằng một `init_context` trả về dictionary chứa ngày xử lý và thông tin thực thi, truyền cho các tác vụ tiếp theo qua XCom.
+- Thống nhất `catchup=False` và `max_active_runs=1`: Airflow không tự động chạy bù các kỳ trong quá khứ và chỉ cho phép một DAG run hoạt động tại một thời điểm cho mỗi DAG.
+
+## 📁 Cấu trúc dự án
+
+```text
+airflow-docker-pipeline/
+├── dags/
+│   ├── daily_ingestion.py           # DAG API thời tiết
+│   └── s3_daily_ingestion.py        # DAG S3
+├── scripts/
+│   ├── configs/
+│   │   ├── api_daily_ingestion.json
+│   │   └── s3_daily_ingestion.json
+│   ├── services/
+│   │   ├── load_data.py             # API, full load, incremental load, upsert
+│   │   └── s3_load.py               # Đọc S3, nạp partition và ghi log
+│   └── utils/
+│       ├── db_utils.py              # Kết nối DWH và tiện ích bảng
+│       ├── default_args.py          # Retry, timeout, tag dùng chung
+├── postgres-init/
+│   └── init-dwh.sql                 # Tạo DWH, schema và các bảng coin
+├── logs/                           # Log Airflow, tạo khi chạy
+├── plugins/                        # Thư mục plugin, tạo khi chạy
+├── .env                            # Cấu hình local, không commit
+├── .gitignore
+├── Dockerfile
+├── docker-compose.yml
+├── requirements.txt
+└── README.MD
 ```
 
-Giới hạn WSL ở 5 GB để Windows còn khoảng 3 GB; swap 2 GB là vùng dự phòng,
-không thay thế RAM. Cấu hình này áp dụng cho các distro WSL2. Sau khi lưu file,
-mở PowerShell và chạy:
+## 🔄 Luồng hoạt động
 
-```powershell
-wsl --shutdown
+```mermaid
+flowchart LR
+    API[Open-Meteo API] --> W[daily_ingestion]
+    W --> WT[(dwh.raw.weather_hcmc)]
+    S3[Amazon S3: snapshot CSV theo ngày] --> C[coin_daily_ingestion]
+    C --> CT[(dwh.raw.coin_prices)]
+    C --> LOG[(dwh.raw.s3_file_log)]
+    WT --> SQL[Truy vấn qua SQL / DataGrip]
+    CT --> SQL
 ```
 
-Mở lại WSL. Có thể kiểm tra giới hạn bên trong WSL bằng `free -h`.
+### 1. Pipeline thời tiết — `daily_ingestion`
 
-## Chạy lần đầu
+1. Đọc `scripts/configs/api_daily_ingestion.json`.
+2. Xác định ngày nghiệp vụ từ `logical_date`, quy đổi sang giờ Việt Nam; nếu không có thì dùng ngày thực thi.
+3. Gọi Open-Meteo, lấy dữ liệu `current` và so sánh timestamp với `MAX(time)` trong bảng đích.
+4. Chuẩn hóa tên cột, chuyển timestamp sang `Asia/Ho_Chi_Minh` và thêm `execution_time`.
+5. Với bảng trống, insert dữ liệu đầu tiên; khi đã có watermark, dùng upsert theo khóa `time`.
 
-Cần cài Docker Desktop trên Windows và bật WSL Integration cho distro đang dùng.
-Trong terminal WSL, xác nhận các lệnh sau chạy được:
+Cấu hình hiện tại dùng `incremental`, `catchup=False`. Mã nguồn cũng có chế độ `full_load`: xóa toàn bộ dữ liệu bảng đích trước khi ghi snapshot mới. Nhánh backfill thời tiết yêu cầu API trả được dữ liệu hourly của ngày cần bù, rồi chọn bản ghi lúc 07:00 giờ Việt Nam; phạm vi ngày có thể truy xuất phụ thuộc endpoint API.
+
+### 2. Pipeline giá coin — `coin_daily_ingestion`
+
+1. Đọc `scripts/configs/s3_daily_ingestion.json`.
+2. Chọn ngày partition: ưu tiên tham số `collected_date` khi trigger thủ công; nếu không có, lấy ngày UTC của `logical_date`; nếu thiếu cả hai thì dùng ngày UTC hôm trước.
+3. Liệt kê và đọc file theo cấu trúc:
+
+   ```text
+   s3://coin-price-lake/coin_prices/collected_date=YYYY-MM-DD/snapshot-YYYYMMDDTHHMMSSZ.csv
+   ```
+
+4. Gộp CSV, chuyển tên cột về chữ thường và bổ sung metadata; chỉ giữ các cột có trong bảng đích.
+5. Trong một transaction, xóa dữ liệu và log của partition cũ rồi ghi lại vào `raw.coin_prices`, `raw.s3_file_log`.
+
+Ngày partition và timestamp trong tên file đều theo **UTC**. Pipeline kỳ vọng 24 snapshot/ngày: không có file thì báo lỗi; có ít hơn 24 file thì ghi cảnh báo và vẫn nạp các file tìm được. Tên file phải kết thúc bằng `snapshot-YYYYMMDDTHHMMSSZ.csv`.
+
+## 🚀 Cài đặt & sử dụng
+
+### 1. Yêu cầu
+
+- Docker Engine hoặc Docker Desktop, kèm Docker Compose v2.
+- Nếu dùng Windows: bật WSL2 và WSL Integration trong Docker Desktop.
+- Để chạy DAG coin: bucket có snapshot đúng cấu trúc và credential AWS được cấp quyền `s3:ListBucket`, `s3:GetObject` cho bucket/prefix tương ứng.
+
+Không cần cài Python local để chạy stack Docker. Dependency được cài từ `requirements.txt` khi build image.
+
+### 2. Clone repository
 
 ```bash
+git clone https://github.com/quocchi04/airflow-docker-pipeline.git
+cd airflow-docker-pipeline
 docker --version
 docker compose version
 ```
 
-## Cấu hình kết nối DWH
+### 3. Tạo file `.env`
 
-Compose tự đọc các giá trị trong file `.env` ở thư mục dự án và truyền chúng
-cho các dịch vụ Airflow; DAG lấy chúng bằng biến môi trường `DWH_HOST`,
-`DWH_PORT`, `DWH_USER`, `DWH_PASSWORD` và `DWH_DB`. File `.env` đã được
-`.gitignore` loại trừ.
+Tạo `.env` tại thư mục gốc, thay các giá trị mẫu bằng cấu hình của bạn:
 
-Với PostgreSQL chạy trong Compose, dùng `DWH_HOST=postgres` và `DWH_PORT=5432`.
-Nếu kết nối tới DWH bên ngoài, thay các giá trị này bằng địa chỉ mà container
-Airflow truy cập được; không dùng `localhost` trừ khi DWH thực sự chạy bên
-trong chính container Airflow.
+```dotenv
+AIRFLOW_UID=1000
 
-Sau khi sửa `.env`, xác nhận cấu hình. Nếu stack đã chạy, tạo lại các dịch vụ
-Airflow để nhận giá trị mới:
+# DWH chạy trong cùng Docker Compose
+DWH_HOST=postgres
+DWH_PORT=5432
+DWH_USER=airflow
+DWH_PASSWORD=airflow
+DWH_DB=dwh
 
-```bash
-docker compose config -q
-docker compose up -d --force-recreate airflow-api-server airflow-scheduler \
-  airflow-dag-processor airflow-triggerer
+# AWS dùng cho DAG S3
+AWS_ACCESS_KEY_ID=<your_access_key_id>
+AWS_SECRET_ACCESS_KEY=<your_secret_access_key>
+AWS_DEFAULT_REGION=ap-southeast-1
+
+# Tài khoản giao diện Airflow, tạo trong bước init
+_AIRFLOW_WWW_USER_USERNAME=airflow
+_AIRFLOW_WWW_USER_PASSWORD=<your_local_airflow_password>
+AIRFLOW__API_AUTH__JWT_SECRET=<replace_with_a_long_random_secret>
 ```
 
-Nếu đang cấu hình lần đầu, tiếp tục các bước khởi chạy bên dưới; không cần chạy
-lệnh tạo lại dịch vụ trước.
-
-Sau đó tại thư mục dự án:
+### 4. Build và khởi động
 
 ```bash
 mkdir -p logs plugins
-docker compose config
+docker compose config -q
 docker compose build
 docker compose up airflow-init
 docker compose up
 ```
 
-`docker compose up` chạy foreground và giữ terminal hiện log. Để tắt toàn bộ
-stack, nhấn **Ctrl+C** tại terminal đó; Compose sẽ dừng các container nhưng giữ
-dữ liệu trong volume. Lần sau, chạy lại `docker compose up`. Nếu trước đó đã
-khởi chạy bằng `docker compose up -d`, chạy `docker compose down` một lần để
-dừng stack cũ rồi dùng `docker compose up` từ những lần sau.
-Trong khi stack đang chạy, có thể kiểm tra trạng thái từ một terminal khác bằng
-`docker compose ps`.
+Truy cập **http://localhost:8080** và đăng nhập bằng tài khoản đã đặt trong `.env`. 
 
-Compose giới hạn PostgreSQL ở 768 MB, Airflow API server và scheduler ở 768 MB
-mỗi dịch vụ, DAG processor và triggerer ở 512 MB mỗi dịch vụ. Giới hạn RAM tối
-đa cộng lại là khoảng 3.25 GiB (không tính daemon Docker/WSL); mỗi dịch vụ cũng
-có giới hạn CPU. Airflow chỉ chạy tối đa hai task đồng thời, một task mỗi DAG,
-và chỉ xử lý một DAG run tại một thời điểm.
+## ⚙️ Tùy chỉnh và vận hành
 
-## Kết nối DataGrip
+### Chạy và dừng stack
 
-PostgreSQL chạy trong container, còn dữ liệu được lưu bền vững trong Docker
-volume `postgres-db-volume`. DataGrip chỉ là client để kết nối, xem và chạy SQL;
-nó không phải nơi lưu database. Compose chỉ publish PostgreSQL trên máy local
-(`127.0.0.1:5433`), không mở cổng này ra mạng ngoài.
+Khởi động stack ở chế độ foreground để xem log trực tiếp:
 
-Khi `docker compose up` đang chạy, trong DataGrip tạo data source **PostgreSQL**
-và nhập:
+```bash
+docker compose up
+```
+Nhấn Ctrl+C để dừng. Hoặc mở terminal khác và chạy:
 
-| Trường | Giá trị |
-| --- | --- |
+```bash
+docker compose down
+```
+Để tạo lại các container và khởi động stack:
+```bash
+docker compose down
+docker compose up
+```
+Database được lưu trong Docker volume postgres-db-volume. Lệnh docker compose down giữ nguyên dữ liệu; docker compose down -v sẽ xóa volume và dữ liệu database.
+
+### Kết nối PostgreSQL từ DataGrip
+
+| Trường | Giá trị khi dùng DWH trong Compose |
+| :--- | :--- |
 | Host | `localhost` |
 | Port | `5433` |
 | User | `airflow` |
 | Password | `airflow` |
 | Database | `dwh` |
 
-Chọn **Test Connection**; nếu DataGrip đề nghị tải PostgreSQL driver, chấp
-nhận tải driver. Sau khi kết nối, mở database `dwh`, rồi schema `raw` và bảng
-`weather_hcmc`. Nếu chưa thấy bảng, hãy trigger DAG `daily_ingestion` trên
-Airflow trước; task nạp dữ liệu sẽ tạo bảng khi ghi dữ liệu lần đầu.
+Chọn **Test Connection**, sau đó mở schema `raw`. PostgreSQL chỉ publish qua `127.0.0.1:5433` trên máy host. DataGrip là công cụ truy vấn; dữ liệu vẫn lưu trong volume PostgreSQL.
 
-Không xóa volume nếu muốn giữ dữ liệu. `docker compose down` giữ volume;
-`docker compose down -v` sẽ xóa database.
+### Windows/WSL2 với máy 8-16 GB RAM
 
-Mở <http://localhost:8080> và đăng nhập bằng `airflow` / `airflow` (mật khẩu
-mặc định dành cho chạy thử trên máy cá nhân). Bật DAG `daily_ingestion` rồi
-chọn **Trigger** để chạy thử ngay.
+Có thể cấu hình `%UserProfile%\.wslconfig`:
 
-## Cấu hình DAG bằng JSON
-
-DAG đọc cấu hình từ `scripts/api_daily_ingestion.json`. Docker Compose mount
-thư mục này vào `/opt/airflow/scripts` ở chế độ chỉ đọc; sau khi sửa JSON,
-Airflow sẽ nhận cấu hình mới khi parse lại DAG. `schedule: null` nghĩa là DAG
-chỉ chạy khi trigger thủ công; đặt `"@daily"` nếu muốn lập lịch hàng ngày.
-Các giá trị `dest_schema` và `dest_table` xác định schema và bảng đích trong
-DWH.
-
-Sau khi chỉnh sửa cấu hình, kiểm tra Compose và khởi động lại các dịch vụ Airflow:
-
-```bash
-docker compose config -q
-docker compose up -d --force-recreate airflow-api-server airflow-scheduler \
-  airflow-dag-processor airflow-triggerer
+```ini
+[wsl2]
+memory=5GB
+swap=2GB
+processors=2
 ```
-
-Xem log nếu cần:
-
-```bash
-docker compose logs -f airflow-scheduler airflow-dag-processor
-```
-
-Kiểm tra dữ liệu đã nạp:
-
-```bash
-docker compose exec postgres psql -U airflow -d dwh \
-  -c "SELECT * FROM raw.weather_hcmc ORDER BY fetched_at DESC LIMIT 5;"
-```
-
-`docker compose down` dừng các dịch vụ nhưng giữ database. Không dùng
-`docker compose down -v` nếu muốn giữ dữ liệu. PostgreSQL chỉ chạy script
-`postgres-init/init-dwh.sql` khi volume dữ liệu được tạo lần đầu.
-
-## Xuất dữ liệu Google Drive để upload bù S3
-
-`tmp/export_ggdrive_snapshots.py` tải `crypto_full_data.csv` từ thư mục Drive
-trong script cũ, lọc theo `time_collected`, rồi tách thành từng snapshot CSV.
-Script giữ nguyên các cột và giá trị, xuất ZIP cùng `manifest.csv` ghi giờ UTC,
-giờ Việt Nam, số dòng và S3 key của từng file. Script chỉ xuất file trên máy.
-
-Ví dụ xuất các lần chạy lỗi trong ảnh từ 23:17 ngày 24/11/2026 đến lần chạy
-10:01 ngày 25/11/2026 (chừa thời gian thu thập đến trước 10:15):
-
-```bash
-venv/bin/python tmp/export_ggdrive_snapshots.py \
-  --start '2026-11-24 23:17:00' \
-  --end '2026-11-25 10:15:00' \
-  --source-timezone UTC \
-  --output backfill_exports/20261124_2317_20261125_1015
-```
-
-`--start` và `--end` mặc định là giờ Việt Nam; mốc cuối không được bao gồm.
-Cột `time_collected` không có offset nên được hiểu là UTC theo
-`--source-timezone UTC`; nếu nguồn lưu giờ Việt Nam, đổi thành
-`--source-timezone Asia/Ho_Chi_Minh`. Dùng `--input /path/crypto_full_data.csv`
-để xuất từ CSV có sẵn, không cần tải Drive. Mỗi lần chạy cần một thư mục
-`--output` mới.
-
-Sau khi giải nén `snapshots.zip`, upload thư mục `coin_prices` vào **gốc** bucket
-`coin-price-lake`. Cấu trúc này theo DAG hiện tại, ví dụ:
-
-```text
-coin_prices/collected_date=2026-11-24/snapshot-20261124T161820Z.csv
-```
-
-Ngày partition và timestamp trong tên file đều là UTC. Không upload ZIP hay
-`manifest.csv` vào partition dữ liệu.
+Cấu hình trên chỉ mang tính tham khảo. Bạn có thể điều chỉnh giới hạn RAM, swap và số bộ xử lý tùy theo cấu hình máy và tài nguyên cần dành cho Windows cùng các ứng dụng khác.
