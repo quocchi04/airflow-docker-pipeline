@@ -1,0 +1,28 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  ci:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Lint
+        run: pipx run ruff check dags scripts tests --select E9,F63,F7,F82
+
+      - name: Build image
+        run: docker build -t pipeline-ci .
+
+      - name: Unit tests & import checks
+        run: |
+          docker run --rm \
+            -v "$PWD:/opt/airflow/project" \
+            -w /opt/airflow/project \
+            -e PYTHONPATH=/opt/airflow/project \
+            pipeline-ci python -m unittest discover -s tests -v
