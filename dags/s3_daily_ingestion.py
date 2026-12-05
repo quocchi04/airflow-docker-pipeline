@@ -32,7 +32,7 @@ for config in s3_ingestion_config:
     )
     def s3_daily_ingestion():
         @task
-        def resolve_partition(cfg, **context):
+        def init_context(cfg, **context):
             from scripts.services.s3_load import build_prefix
             execution_time = pendulum.now(VN_TZ)
             manual_date = context["params"].get("collected_date")
@@ -72,7 +72,7 @@ for config in s3_ingestion_config:
                 execution_time=partition["execution_time"],
             )
 
-        partition = resolve_partition(config)
+        partition = init_context(config)
         keys = list_files(partition, config)
         load_partition(partition, keys, config)
 

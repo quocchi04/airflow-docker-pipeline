@@ -40,6 +40,9 @@ def read_partition(bucket, keys, collected_date, execution_time, aws_conn_id="aw
     for key in keys:
         df = pd.read_csv(StringIO(hook.read_key(key=key, bucket_name=bucket)))
         df.columns = df.columns.str.lower()
+        df["time_collected"] = pd.to_datetime(
+            df["time_collected"], format="mixed", utc=True, errors="raise"
+        )
         df["snapshot_ts"] = parse_snapshot_ts(key)
         df["source_file"] = key
         frames.append(df)
