@@ -9,9 +9,10 @@ python_dotenv
 pygsheets
 
 pendulum 
-# apache-airflow=2.10.3
-#pip install "apache-airflow==2.10.3" --constraint "https://raw.githubusercontent.com/apache/airflow/constraints-2.10.3/constraints-3.11.txt"
+
 msal
 loguru
 gdown
 boto3
+
+pymsteams
