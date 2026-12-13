@@ -1,13 +1,27 @@
 import os
 import pandas as pd
 from loguru import logger
+from typing import Optional
 from sqlalchemy import URL, create_engine, text
-from scripts.utils.ingestion import get_ingestion
+from dateutil import parser
 from datetime import date, datetime, timedelta
+from scripts.utils.date_utils import refresh_time_format, business_date_format
 import numpy as np
 
 VN_TZ = "Asia/Ho_Chi_Minh"
 
+def transform_business_date(date_input) -> Optional[date]:
+    if not date_input:
+        return None
+    if isinstance(date_input, (date, datetime)):
+        return date_input.date() if isinstance(date_input, datetime) else date_input
+    try:
+        parsed_date = parser.parse(date_input)
+        return parsed_date.date()
+    except ValueError:
+        logger.error(f"Invalid date format: {date_input}")
+        return None
+    
 def table_is_empty(conn, schema, table):
     query = text(f'SELECT NOT EXISTS (SELECT 1 FROM "{schema}"."{table}")')
     return bool(conn.execute(query).scalar())
@@ -43,50 +57,31 @@ def establish_wh_connection():
         logger.error(error_msg)
         raise Exception(error_msg)
 
-def add_metadata(data: pd.DataFrame, metadata: list[dict],dest_schema:str,dest_table:str,table_columns: list[str] = [],auto_adjust: bool = False) -> pd.DataFrame:
-    wh_engine = None
-    table_exists = True
-    if table_columns is None or len(table_columns) == 0:
-        wh_engine = establish_wh_connection()
-        wh_conn = wh_engine.connect()
-        table_columns = get_existing_columns(wh_conn, dest_schema, dest_table)
-    bc_conn = get_ingestion()
-    for meta in metadata:
-        if meta not in table_columns:
-            if auto_adjust:
-                if table_exists == False:
-                    pass
-                elif table_columns == [] and table_exists:
-                    print(f"Table {dest_schema}.{dest_table} does not exists, create new table with new metadata column...")
-                    table_exists = False
-                elif table_columns != [] and table_exists: 
-                    print(f"Metadata column {meta} not found in destination table {dest_schema}.{dest_table}, adding new column...")
-                    if wh_engine is None:
-                        wh_engine = establish_wh_connection()
-                    with wh_engine.begin() as wh_conn:
-                        query = ""
-                        if meta == "last_refresh_at":    
-                            query += f"""ALTER TABLE {dest_schema}.{dest_table}
-                                        ADD COLUMN last_refresh_at timestamp with time zone;"""
-                        if meta == "company_name":
-                            query += f"""ALTER TABLE {dest_schema}.{dest_table}
-                                        ADD COLUMN company_name varchar(256);"""
-                        if meta == "company_id": 
-                            query += f"""ALTER TABLE {dest_schema}.{dest_table}
-                                        ADD COLUMN company_id varchar(256);"""
-                        if query != "":
-                            wh_conn.execute(text(query))
-            else:  
-                print(f"Metadata column {meta} not found in destination table {dest_schema}.{dest_table}, skipping...")
-                continue
-        if meta == "last_refresh_at":
-            data[meta] = pd.Timestamp.now(tz=VN_TZ)
-        if meta == "company_name":
-            data[meta] = bc_conn["company_name"]
-        if meta == "company_id":
-            data[meta] = bc_conn["company_id"]
-        # Add other metadata handling as needed
+def add_metadata(
+    data: pd.DataFrame, 
+    src_schema: str,
+    src_name: str=None,
+    business_date: Optional[date]=None,
+    business_date_column: Optional[str]=None,
+    business_flag = True
+    ) -> pd.DataFrame:
     
+    data["w_refresh_time"] = refresh_time_format(datetime.now("UTC"))
+    if business_flag:
+        if business_date is None:
+            data["w_business_date"] = business_date_format(business_date)
+        if business_date_column is not None:
+            data["w_business_date"] = data[business_date_column].apply(transform_business_date)    
+        data["w_business_date"] = pd.to_datetime(
+            data["w_business_date"], errors="coerce"
+        ).dt.date
+        
+    src = ""
+    src += src_schema if src_schema else ""
+    src += "." + src_name if src_name else ""
+    data["w_src_name"] = src 
+    
+    data["w_refresh_time"] = pd.to_datetime(data["w_refresh_time"], errors="coerce")
     return data
 
 def drop_table(conn, schema: str, table: str):
