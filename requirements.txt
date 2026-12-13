@@ -16,3 +16,4 @@ gdown
 boto3
 
 pymsteams
+chardet>=3.0.2,<6
