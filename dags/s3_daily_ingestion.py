@@ -71,9 +71,33 @@ for config in s3_ingestion_config:
                 aws_conn_id=cfg["aws_conn_id"],
                 execution_time=partition["execution_time"],
             )
+        @task
+        def alert_missing_hours(partition, keys, cfg):
+            from scripts.services.s3_load import find_missing_hours
+            from scripts.utils.notifier_callbacks import send_google_chat_notification
+            
+            missing = find_missing_hours(keys, partition["collected_date"])
+            print(f"Missing hours: {missing}")
+            if not missing:
+                return
+            
+            parts = []
+            for h in missing:
+                parts.append(f"{h:02d}:00") # định dạng giờ: 00:00, 01:00, ..., 23:00
+            hours = ", ".join(parts)
+            payload = {
+                "text": f"[{cfg['dag_id']}] {partition['collected_date']} thiếu "
+                f"{len(missing)}/24 giờ (UTC): {hours}"
+            }
+            send_google_chat_notification(
+                call_type="webhook",
+                space_name="alert_space",
+                json_payload=payload
+            )
 
         partition = init_context(config)
         keys = list_files(partition, config)
         load_partition(partition, keys, config)
+        alert_missing_hours(partition, keys, config)
 
     s3_daily_ingestion()

@@ -86,3 +86,11 @@ def load_partition_to_raw(bucket, keys, collected_date, dest_schema, dest_table,
     finally:
         engine.dispose()
 
+# Tìm các giờ bị thiếu trong partition (0-23) theo giờ UTC của file snapshot
+def find_missing_hours(keys, collected_date):
+    target = pd.Timestamp(collected_date).date()
+    found = {
+        ts.hour for ts in map(parse_snapshot_ts, keys)
+        if ts.date() == target
+    }
+    return sorted(set(range(EXPECTED_FILES_PER_DAY)) - found)
