@@ -81,6 +81,10 @@ for config in s3_ingestion_config:
             if not missing:
                 return
             
+            # Thêm danh sách người nhận mail vào Variable
+            from airflow.sdk import Variable
+            recipient = Variable.get("s3_daily_ingestion_mail_recipient", deserialize_json=True)
+
             parts = []
             for h in missing:
                 parts.append(f"{h:02d}:00") # định dạng giờ: 00:00, 01:00, ..., 23:00
@@ -105,7 +109,8 @@ for config in s3_ingestion_config:
             )
             
             send_email_notification(
-                to=cfg["alert_emails"],
+                to=recipient["recipients"],
+                cc=recipient["cc_recipients"],
                 subject=subject,
                 html_content=html_content,
             )
