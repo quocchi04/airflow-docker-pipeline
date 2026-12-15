@@ -74,7 +74,7 @@ for config in s3_ingestion_config:
         @task
         def alert_missing_hours(partition, keys, cfg):
             from scripts.services.s3_load import find_missing_hours
-            from scripts.utils.notifier_callbacks import send_google_chat_notification
+            from scripts.utils.notifier_callbacks import send_google_chat_notification, send_email_notification
             
             missing = find_missing_hours(keys, partition["collected_date"])
             print(f"Missing hours: {missing}")
@@ -85,14 +85,29 @@ for config in s3_ingestion_config:
             for h in missing:
                 parts.append(f"{h:02d}:00") # định dạng giờ: 00:00, 01:00, ..., 23:00
             hours = ", ".join(parts)
-            payload = {
-                "text": f"[{cfg['dag_id']}] {partition['collected_date']} thiếu "
-                f"{len(missing)}/24 giờ (UTC): {hours}"
-            }
-            send_google_chat_notification(
-                call_type="webhook",
-                space_name="alert_space",
-                json_payload=payload
+            # payload = {
+            #     "text": f"[{cfg['dag_id']}] {partition['collected_date']} thiếu "
+            #     f"{len(missing)}/24 giờ (UTC): {hours}"
+            # }
+            # send_google_chat_notification(
+            #     call_type="webhook",
+            #     space_name="alert_space",
+            #     json_payload=payload
+            # )
+            
+            subject = ( f"[{cfg['dag_id']}] {partition['collected_date']} thiếu "
+                        f"{len(missing)}/24 giờ")
+            html_content = (
+                f"<p>DAG <b>{cfg['dag_id']}</b> thiếu {len(missing)}/24 giờ (UTC) "
+                f"cho ngày {partition['collected_date']}.</p>"
+                f"<p>Giờ thiếu: {hours}</p>"
+                f"<p>Bucket: {cfg['bucket']}<br>Prefix: {partition['prefix']}</p>"
+            )
+            
+            send_email_notification(
+                to=cfg["alert_emails"],
+                subject=subject,
+                html_content=html_content,
             )
 
         partition = init_context(config)

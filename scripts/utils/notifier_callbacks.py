@@ -22,3 +22,8 @@ def send_google_chat_notification(space_name: str, call_type: str, json_payload:
             raise ValueError(f"No google chat wenbhook URL in aiflow variables: {space_name}")
         requests.post(webhook_url, json=json_payload)
         return
+def send_email_notification(to: list[str], subject: str, html_content: str, conn_id: str = "stmp_default"):
+    from airflow.providers.smtp.hooks.smtp import SmtpHook
+    
+    with SmtpHook(smtp_conn_id=conn_id) as hook:
+        hook.send_email_smtp(to=to, subject=subject, html_content=html_content)
