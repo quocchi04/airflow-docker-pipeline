@@ -11,7 +11,7 @@ x-airflow-common:
     AIRFLOW__CORE__MAX_ACTIVE_RUNS_PER_DAG: '1'
     AIRFLOW__SCHEDULER__PARSING_PROCESSES: '1'
     AIRFLOW__API_AUTH__JWT_SECRET: ${AIRFLOW__API_AUTH__JWT_SECRET:-airflow_jwt_secret_change_me}
-    AIRFLOW__CORE__FERNET_KEY: ''
+    AIRFLOW__CORE__FERNET_KEY: ${AIRFLOW__CORE__FERNET_KEY}
     AIRFLOW__CORE__LOAD_EXAMPLES: 'false'
     AIRFLOW__CORE__AUTH_MANAGER: airflow.providers.fab.auth_manager.fab_auth_manager.FabAuthManager
     DWH_HOST: ${DWH_HOST:?Set DWH_HOST in .env}
